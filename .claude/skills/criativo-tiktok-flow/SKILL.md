@@ -26,6 +26,8 @@ Princípio: **tudo que é imagem é grátis no Flow, vídeo custa crédito.** Po
 - Vídeo sempre com **variação x2** (1 prompt, 2 saídas). O usuário escolhe a melhor e salva como a cena aprovada.
 - Textos para o usuário e prompts em português do Brasil.
 - Não invente ofertas, preços ou promessas que não estejam na copy.
+- **Direção da novelinha (obrigatório, `references/direcao-novelinha.md`):** roteiro conectado com cenas-ponte (sem corte seco de assunto); o mesmo lugar tem o mesmo fundo em todas as cenas (imagem-mestra + referência categoria Local antes de gerar vídeo); uma frase de estilo idêntica em todo prompt (nada de alternar realista e animação 3D); roupa e expressão seguem o lugar e o momento (nada de uniforme no casamento); a versão "depois" da protagonista nasce editando a foto da "antes".
+- **Sessões em paralelo (obrigatório, `references/paralelo.md`):** pasta, Chrome, porta, aba e prefixo de referência próprios por sessão; Chrome leve e fila como serviço com vigia; nunca reenviar cena "enviada sem link" sem procurar na Biblioteca.
 
 ## Pasta de trabalho
 
@@ -44,15 +46,20 @@ cenas/                 cena-NN.mp4, só as aprovadas
 
 1. **Briefing.** Peça: copy, modo, duração alvo, saldo atual de créditos do Flow (menu da conta). Grave em `briefing.md`. Se a duração alvo passar de ~1 minuto, avise do custo antes de seguir (`references/flow.md`).
 2. **Personagens** (só novelinha). Proponha elenco; gere os prompts de imagem (`references/prompts.md`). O usuário gera no Flow (Nano Banana, 9:16), baixa a melhor de cada para `personagens/` e aprova.
-3. **Roteiro.** Divida a copy em cenas. Itere em linguagem natural até aprovar. Grave `roteiro.json`.
+3. **Roteiro.** Divida a copy em cenas, com cenas-ponte onde a história pula (`references/direcao-novelinha.md`, seção 1). Para cada cena, defina lugar, roupa de cada personagem e emoção. Itere em linguagem natural até aprovar. Grave `roteiro.json`.
+3b. **Cenários e figurinos.** Todo lugar de 2+ cenas ganha imagem-mestra e referência Local; toda troca de roupa relevante (uniforme → festa, antes → depois) ganha referência própria do mesmo rosto. Aprove tudo lado a lado antes de gastar vídeo.
 4. **Keyframes.** Um prompt de imagem por cena (início, e fim quando a cena tem muita ação). Usuário gera no Flow usando os personagens como referência, baixa para `keyframes/`, aprova a sequência inteira antes de qualquer vídeo.
 5. **Prompts de vídeo + custo.** Um `prompts/cena-NN.txt` por cena, mais a estimativa de créditos. Aguarde o ok.
-6. **Geração.** Se o usuário pediu Grok, use o modo script do Grok (`references/grok-script.md`): rode o plano (sem `--sim`), mostre quantos envios e para qual duração de 6/10/15s cada cena vai, e só com o ok rode com `--sim` (e `--baixar` se autorizado). O keyframe de início vira o primeiro quadro; o de fim, o último. Sem keyframe, o Grok inventa o quadro. O rosto estável vem de `grokRef` (chip `@` de uma referência já criada no Imagine), não do retrato colado como primeiro quadro. No Flow (padrão): modo script (`references/flow-script.md`): peça a URL do projeto, preencha o `flowRef` dos personagens no `roteiro.json` (liste com `flow.mjs imagens` e confira a foto com `enviar --dry-run`), rode o plano, mostre o custo, e com o ok rode com `--sim` (e `--baixar` se autorizado), em lotes de até 6 cenas. Manual: entregue o passo a passo curto de `references/flow.md`. Assistido: gere pelo Chrome e peça a escolha entre as 2 saídas. Baixe só com ok explícito.
+6. **Geração.** Se o usuário pediu Grok, use o modo script do Grok (`references/grok-script.md`): rode o plano (sem `--sim`), mostre quantos envios e para qual duração de 6/10/15s cada cena vai, e só com o ok rode com `--sim` (e `--baixar` se autorizado), com `--paralelo 3` para não esperar cena por cena. O keyframe de início vira o primeiro quadro; o de fim, o último. Sem keyframe, o Grok inventa o quadro. O rosto estável vem de `grokRef` (chip `@` de uma referência já criada no Imagine), não do retrato colado como primeiro quadro. No Flow (padrão): modo script (`references/flow-script.md`): peça a URL do projeto, preencha o `flowRef` dos personagens no `roteiro.json` (liste com `flow.mjs imagens` e confira a foto com `enviar --dry-run`), rode o plano, mostre o custo, e com o ok rode com `--sim` (e `--baixar` se autorizado), em lotes de até 6 cenas. Manual: entregue o passo a passo curto de `references/flow.md`. Assistido: gere pelo Chrome e peça a escolha entre as 2 saídas. Baixe só com ok explícito.
 7. **Checagem.** Rode `scripts/checar-cenas.sh criativos/<pasta>`. Reporte o que falta, o que não é 9:16, o que está sem áudio ou com duração fora do planejado. Cena ruim volta ao passo 5 (ajuste o prompt, não repita igual).
 8. **Fechamento.** Com todas as cenas aprovadas, resuma o que ficou pronto. A edição (legenda, efeitos, montagem) usa as skills de edição locais, ainda não integradas: não improvise montagem aqui.
 
 ## Erros comuns
 
+- Descrever o cenário em texto em cada cena: o Grok cria uma sala diferente a cada envio. Use a referência Local.
+- Frase de estilo diferente entre prompts: uma cena sai realista e a seguinte em animação 3D.
+- Usar a referência de uniforme em cena de festa: personagem vai à igreja com roupa de trabalho.
+- Gerar a protagonista "depois" do zero: sai outra mulher. Edite a foto da "antes".
 - Gerar vídeo antes de aprovar os keyframes: gasta crédito para descobrir problema que a imagem mostraria de graça.
 - Descrever a aparência dos personagens no prompt de vídeo: a imagem de referência define isso; o prompt descreve ação, câmera e fala.
 - Confiar numa tabela de preço velha: o Flow mostra "A geração vai usar N créditos" antes de gerar. Peça ao usuário para conferir e atualize `references/flow.md` se divergir.

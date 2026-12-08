@@ -2,13 +2,13 @@
 // Automação do Grok Imagine (grok.com/imagine) num Chrome com a conta já logada.
 // Não gasta a cota do plano sem --sim. Guia: references/grok-script.md
 //
-//   node grok.mjs criativo <pasta> [--cenas 1-6] [--x 1] [--sim] [--baixar]
+//   node grok.mjs criativo <pasta> [--cenas 1-6] [--x 1] [--sim] [--baixar] [--paralelo 4]
 //   node grok.mjs enviar --prompt <txt> [--imagem quadro.png] [--imagem-fim quadro.png] [--mencoes Marina,Carla] [--duracao 8] [--dry-run]
 //   node grok.mjs login
 //   node grok.mjs saldo
 import { chromium } from 'playwright-core';
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, readlinkSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, delimiter, relative, dirname } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -25,6 +25,7 @@ const { positionals, values: a } = parseArgs({
     x: { type: 'string', default: '1' },
     'dry-run': { type: 'boolean', default: false },
     aguardar: { type: 'string', default: '300' },
+    paralelo: { type: 'string', default: '1' },
     cenas: { type: 'string' },
     sim: { type: 'boolean', default: false },
     baixar: { type: 'boolean', default: false },
@@ -135,18 +136,35 @@ function acharChrome() {
   return null;
 }
 
+// Chrome que caiu (falta de memória) deixa a trava SingletonLock no perfil e o próximo não sobe.
+// No Linux/Mac a trava é um link "host-pid": só apaga se esse processo não existe mais.
+function limparTravaVelha(perfil) {
+  let alvo;
+  try { alvo = readlinkSync(join(perfil, 'SingletonLock')); } catch { return; }
+  const pid = Number(String(alvo).split('-').pop());
+  if (pid) { try { process.kill(pid, 0); return; } catch (e) { if (e.code === 'EPERM') return; } }
+  for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) rmSync(join(perfil, f), { force: true });
+  log('Apaguei a trava velha do perfil (Chrome anterior tinha caído).');
+}
+
 async function conectar() {
   let browser = await tentarConectar();
   if (!browser) {
     const porta = new URL(a.cdp).port || '9334';
     const chrome = acharChrome();
     if (!chrome) fail('Não achei o Google Chrome. Instale em https://www.google.com/chrome (ou defina GROK_CHROME).');
+    limparTravaVelha(PERFIL);
     log(`Abrindo o Chrome do Grok (perfil ${PERFIL}, porta ${porta})...`);
     const filho = spawn(chrome, [
       `--remote-debugging-port=${porta}`,
       `--user-data-dir=${PERFIL}`,
       '--no-first-run',
       '--disable-session-crashed-bubble',
+      // Modo leve (PCs de 8 GB com várias sessões): sem extensões, sem GPU, poucos renderers, sem áudio.
+      '--disable-extensions', '--disable-gpu', '--disable-dev-shm-usage', '--renderer-process-limit=2',
+      '--disable-background-networking', '--disable-sync', '--disable-component-update', '--mute-audio',
+      '--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication',
+      '--js-flags=--max-old-space-size=384', '--disk-cache-size=33554432',
       IMAGINE,
     ], { detached: true, stdio: 'ignore' });
     filho.on('error', () => {});
@@ -157,6 +175,9 @@ async function conectar() {
   const ctx = browser.contexts()[0];
   let page = ctx.pages().find((p) => p.url().includes('grok.com'));
   if (!page) page = ctx.pages()[0] || await ctx.newPage();
+  // O feed do Imagine autoplaya dezenas de vídeos de exemplo; bloqueia para poupar RAM e banda.
+  // O vídeo gerado vem de assets.grok.com e não é afetado.
+  await page.route(/^https:\/\/(media\.x\.ai|imagine-public\.x\.ai|storage\.googleapis\.com\/imagine-public)\//, (r) => r.abort()).catch(() => {});
   return { browser, page };
 }
 
@@ -334,7 +355,8 @@ async function aguardarVideo(page, antes, seg) {
       const aviso = page.getByText(/limite|cota esgotada|rate limit|não foi possível gerar|upgrade your plan|atualize seu plano/i).first();
       if (await aviso.isVisible().catch(() => false)) {
         const t = (await aviso.innerText()).replace(/\s+/g, ' ').trim();
-        fail(`O Grok recusou a geração: ${t}`);
+        // "Você está em 25% do seu limite semanalmente" é só um aviso de uso; o vídeo sai normalmente.
+        if (!/está em \d+\s*% do seu limite/i.test(t)) fail(`O Grok recusou a geração: ${t}`);
       }
       if (achados.length) return achados[0];
       const srcs = [
@@ -477,6 +499,112 @@ function planoCena(pasta, cena) {
   };
 }
 
+// ---------- modo paralelo: envia vários vídeos em sequência e coleta todos depois ----------
+// Cada envio vira um "post" no Imagine; o vídeo sai em assets.grok.com/users/<uid>/generated/<postId>/generated_video.mp4.
+// Em vez de esperar cada vídeo antes de enviar o próximo, guarda o postId e fica de olho nos que estão em geração.
+async function descobrirPost(page, conhecidos, seg = 30) {
+  const limite = Date.now() + seg * 1000;
+  while (Date.now() < limite) {
+    const porUrl = page.url().match(/\/post\/([0-9a-f-]{36})/i)?.[1] ?? null;
+    const ents = await page.evaluate(() => performance.getEntriesByType('resource').map((e) => e.name)).catch(() => []);
+    let uid = null; let porRecurso = null;
+    for (const u of ents) {
+      const k = u.match(/assets\.grok\.com\/users\/([^/]+)\/generated\/([0-9a-f-]{36})\//i);
+      if (k) { uid ??= k[1]; if (!porRecurso && !conhecidos.has(k[2])) porRecurso = k[2]; }
+      else { const k2 = u.match(/assets\.grok\.com\/users\/([^/]+)\//i); if (k2) uid ??= k2[1]; }
+    }
+    const id = porUrl || porRecurso;
+    if (id && uid) return { id, uid };
+    await dorme(1000);
+  }
+  return null;
+}
+
+async function tentarVideo(page, uid, id, destino) {
+  const url = `https://assets.grok.com/users/${uid}/generated/${id}/generated_video.mp4`;
+  const res = await page.context().request.get(url, { timeout: 30000 }).catch(() => null);
+  if (!res || !res.ok()) return null;
+  const buf = Buffer.from(await res.body());
+  if (buf.length < 80000) return null;
+  if (destino) { mkdirSync(dirname(destino), { recursive: true }); writeFileSync(destino, buf); }
+  return url;
+}
+
+async function rodarParalelo({ pasta, pendentes, planos, estado, salvar, page, limite }) {
+  const emVoo = [];
+  const conhecidos = new Set(Object.values(estado.cenas).map((e) => e?.postId).filter(Boolean));
+  let uidConhecido = Object.values(estado.cenas).map((e) => e?.uid).find(Boolean) ?? null;
+  const t0 = Date.now();
+  const destinoDe = (n) => join(pasta, 'cenas', `cena-${nn(n)}.mp4`);
+
+  const finalizar = (c, url) => {
+    const e = estado.cenas[c.n];
+    e.links = [url];
+    if (a.baixar) e.arquivos = [relative(pasta, destinoDe(c.n)).replaceAll('\\', '/')];
+    salvar();
+    const p = planos.find((i) => i.n === c.n);
+    const refsNota = p.referencias.length ? p.referencias.map((nome) => '@' + nome).join(' ') : 'sem referência';
+    appendFileSync(join(pasta, 'notas.md'), `\n- Cena ${nn(c.n)} (grok paralelo, ${new Date().toISOString().slice(0, 16)}): ${p.segundosGrok}s ${a.resolucao} 9:16 x1. ${refsNota}. ${url}\n`);
+    log(`Cena ${nn(c.n)}: pronta (${Math.round((Date.now() - t0) / 1000)}s desde o início do lote).`);
+  };
+
+  const varrer = async () => {
+    for (let i = emVoo.length - 1; i >= 0; i--) {
+      const { c, id, uid } = emVoo[i];
+      const url = await tentarVideo(page, uid, id, a.baixar ? destinoDe(c.n) : null);
+      if (url) { finalizar(c, url); await emVoo[i].aba?.close().catch(() => {}); emVoo.splice(i, 1); }
+      else if ((Date.now() - new Date(estado.cenas[c.n].enviadoEm).getTime()) / 1000 > Number(a.aguardar)) {
+        fail(`Cena ${nn(c.n)} (post ${id}) não ficou pronta em ${a.aguardar}s. Nada foi reenviado; rode de novo para continuar esperando.`, { estado: join(pasta, 'grok-estado.json') });
+      }
+    }
+  };
+
+  // retomada: cenas já enviadas (com postId) só voltam a ser esperadas
+  for (const c of pendentes) {
+    const e = estado.cenas[c.n];
+    if (e?.postId && !(e.links?.length)) emVoo.push({ c, id: e.postId, uid: e.uid ?? uidConhecido });
+  }
+  for (const c of pendentes) {
+    const e = estado.cenas[c.n] ??= {};
+    if (e.postId || e.links?.length) continue;
+    while (emVoo.length >= limite) { await varrer(); if (emVoo.length >= limite) await dorme(5000); }
+    const p = planos.find((i) => i.n === c.n);
+    const texto = aplicarDuracaoNoPrompt(readFileSync(join(pasta, 'prompts', `cena-${nn(c.n)}.txt`), 'utf8'), p.segundosGrok);
+    log(`Cena ${nn(c.n)}: enviando (${p.segundosGrok}s); ${emVoo.length} em geração.`);
+    // Sair da página enquanto aparece "Gerando N%" cancela a geração: cada envio fica na sua própria aba até o vídeo chegar.
+    const aba = await page.context().newPage();
+    await aba.route(/^https:\/\/(media\.x\.ai|imagine-public\.x\.ai|storage\.googleapis\.com\/imagine-public)\//, (r) => r.abort()).catch(() => {});
+    await aba.setViewportSize({ width: 1100, height: 850 }).catch(() => {});
+    const env = await enviarUma(aba, {
+      texto, imagem: p.primeiroQuadro, imagemFim: p.ultimoQuadro, mencoes: p.referencias,
+      duracao: p.segundosGrok, resolucao: a.resolucao, dryRun: false,
+    });
+    e.enviadoEm = env.enviadoEm; e.duracao = p.segundosGrok; e.resolucao = a.resolucao; e.referencias = p.referencias;
+    salvar();
+    const aviso = aba.getByText(/limite|cota esgotada|rate limit|não foi possível gerar|upgrade your plan|atualize seu plano/i).first();
+    await dorme(1500);
+    if (await aviso.isVisible().catch(() => false)) {
+      const t = (await aviso.innerText()).replace(/\s+/g, ' ').trim();
+      if (!/está em \d+\s*% do seu limite/i.test(t)) { delete e.enviadoEm; salvar(); fail(`O Grok recusou a geração da cena ${nn(c.n)}: ${t}`); }
+    }
+    if (process.env.GROK_DIAG) {
+      for (const [t, ms] of [['a', 2000], ['b', 10000]]) {
+        await dorme(ms);
+        await aba.screenshot({ path: join(a.saida, `diag-${nn(c.n)}-${t}.png`) }).catch(() => {});
+        const txt = (await aba.evaluate(() => document.body.innerText).catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+        log(`diag cena ${nn(c.n)} ${t}: url=${aba.url()} texto=${txt}`);
+      }
+    }
+    const post = await descobrirPost(aba, conhecidos);
+    if (!post) fail(`Cena ${nn(c.n)} foi enviada, mas não achei o id do post. Procure o vídeo na Biblioteca (https://grok.com/imagine/saved); não reenvie.`);
+    uidConhecido ??= post.uid; conhecidos.add(post.id);
+    e.postId = post.id; e.uid = post.uid; salvar();
+    emVoo.push({ c, id: post.id, uid: post.uid, aba });
+    await varrer();
+  }
+  while (emVoo.length) { await varrer(); if (emVoo.length) await dorme(6000); }
+}
+
 async function cmdCriativo() {
   const pasta = positionals[1];
   if (!pasta) fail('Uso: criativo <pasta> [--cenas 1-6] [--x 1] [--sim] [--baixar]');
@@ -512,7 +640,7 @@ async function cmdCriativo() {
 
   const pronta = (n) => (estado.cenas[n]?.links?.length ?? 0) >= x;
   const pendentes = cenas.filter((c) => !pronta(c.n));
-  const bloqueadas = pendentes.filter((c) => estado.cenas[c.n]?.enviadoEm && !(estado.cenas[c.n]?.links?.length));
+  const bloqueadas = pendentes.filter((c) => estado.cenas[c.n]?.enviadoEm && !(estado.cenas[c.n]?.links?.length) && !(Number(a.paralelo) > 1 && estado.cenas[c.n]?.postId));
   const plano = {
     pasta,
     provedor: 'grok',
@@ -544,7 +672,12 @@ async function cmdCriativo() {
 
   const { browser, page } = await conectar();
   log(`Vou enviar ${plano.envios} vídeo(s) em ${a.resolucao}, 9:16.`);
-  for (const c of pendentes) {
+  const PAR = Number(a.paralelo);
+  if (PAR > 1) {
+    if (x !== 1) fail('--paralelo só funciona com --x 1.');
+    await rodarParalelo({ pasta, pendentes, planos, estado, salvar, page, limite: PAR });
+  }
+  for (const c of (PAR > 1 ? [] : pendentes)) {
     const t0 = Date.now();
     const p = planos.find((item) => item.n === c.n);
     const texto = aplicarDuracaoNoPrompt(readFileSync(join(pasta, 'prompts', `cena-${nn(c.n)}.txt`), 'utf8'), p.segundosGrok);
