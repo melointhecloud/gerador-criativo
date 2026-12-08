@@ -43,6 +43,25 @@ Pré-condições: `roteiro.json` aprovado e `prompts/cena-NN.txt` prontos. Para 
 
 **Retomar:** rode o mesmo comando. Cena com link é pulada. Cena enviada sem link **não é reenviada**. Para refazer, apague a entrada dela em `grok-estado.json`.
 
+## Várias cenas ao mesmo tempo (`--paralelo`)
+
+Sem a opção, o script espera cada vídeo ficar pronto antes de mandar o próximo. Com `--paralelo N`, ele manda até N cenas seguidas, cada uma na sua aba (sair da página durante o "Gerando N%" cancela a geração), guarda o id do post de cada uma em `grok-estado.json` e baixa cada vídeo assim que fica pronto. A aba fecha quando o vídeo chega.
+
+```bash
+node grok.mjs criativo ../../../../../criativos/<pasta> --cenas 1-6 --sim --baixar --paralelo 4
+```
+
+- Só com `--x 1`.
+- Use 3 ou 4. Mais que isso pesa no PC e o Grok pode recusar por limite.
+- Retomar funciona igual: cena com `postId` e sem link volta só para a espera, sem reenviar.
+- O aviso "Você está em N% do seu limite" não é recusa; o script segue.
+
+## Modo leve do Chrome
+
+O `grok.mjs` já abre o Chrome enxuto: sem extensões, GPU, sync nem áudio, com no máximo 2 processos de renderização, memória de JavaScript limitada e cache pequeno. Também bloqueia os vídeos de exemplo que o feed do Imagine toca sozinho (o vídeo gerado não é afetado). Se o Chrome anterior caiu e deixou a trava no perfil, o script apaga a trava antes de abrir.
+
+Para rodar 2 ou 3 sessões do Claude Code no mesmo PC (um criativo por sessão), siga `paralelo.md`: cada sessão com pasta, perfil, porta e prefixo de referência próprios.
+
 ## Comandos soltos
 
 ```bash
